@@ -42,7 +42,8 @@
             "properties": {
               "dialogId": { "type": "integer" },
               "joinUrl": { "type": "string" },
-              "label": { "type": "string" }
+              "label": { "type": "string" },
+              "descriptionHtml": { "type": "string", "optional": true }
             }
           }
         ]

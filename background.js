@@ -361,7 +361,36 @@ async function createOnlineMeeting(payload) {
   if (settings.debugEnabled) {
     console.log("[tb-teams] Online meeting created.");
   }
-  return json.joinWebUrl || "";
+  return { joinUrl: json.joinWebUrl || "" };
+}
+
+// Teams writes its invitation into the Exchange event body, possibly shortly
+// after creation. Returns that HTML, or "" if it doesn't show up.
+async function fetchEventInvitationHtml(accessToken, createdEvent) {
+  const hasInvitation = html => /teams\.microsoft\.com\/(meet\/|l\/meetup-join\/)/i.test(html || "");
+  if (hasInvitation(createdEvent?.body?.content)) {
+    return createdEvent.body.content;
+  }
+  if (!createdEvent?.id) {
+    return "";
+  }
+  const url = `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(createdEvent.id)}?$select=body`;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    try {
+      const res = await fetch(url, { headers: { "Authorization": `Bearer ${accessToken}` } });
+      const { json } = await readResponsePayload(res);
+      if (!res.ok) {
+        return "";
+      }
+      if (hasInvitation(json?.body?.content)) {
+        return json.body.content;
+      }
+    } catch (err) {
+      return "";
+    }
+  }
+  return "";
 }
 
 function toUtcDateTime(value) {
@@ -412,7 +441,16 @@ async function createOnlineMeetingForCalendar(payload, settings) {
   if (!joinUrl) {
     throw new Error("Personal Microsoft accounts do not consistently support Teams links via Graph. The event was created without a meeting link.");
   }
-  return joinUrl;
+  const descriptionHtml = await fetchEventInvitationHtml(accessToken, json);
+  if (settings.debugEnabled && !descriptionHtml) {
+    console.log("[tb-teams] No Teams invitation in event body; inserting join link only.");
+  }
+  // Use the short join link from the invitation (e.g. for the location) if present.
+  const shortLink = descriptionHtml.match(/https:\/\/teams\.microsoft\.com\/meet\/[^"'<>\s]+/i);
+  return {
+    joinUrl: shortLink ? shortLink[0].replace(/&amp;/g, "&") : joinUrl,
+    descriptionHtml
+  };
 }
 
 browser.teamsDialog.onTeamsButtonClick.addListener(async (payload) => {
@@ -420,14 +458,15 @@ browser.teamsDialog.onTeamsButtonClick.addListener(async (payload) => {
     if (!payload.startDateTime || !payload.endDateTime) {
       throw new Error("Event start/end time missing.");
     }
-    const joinUrl = await createOnlineMeeting(payload);
+    const { joinUrl, descriptionHtml } = await createOnlineMeeting(payload);
     if (!joinUrl) {
       throw new Error("No join URL returned.");
     }
     await browser.teamsDialog.insertJoinInfo({
       dialogId: payload.dialogId,
       joinUrl,
-      label: "Microsoft Teams meeting"
+      label: "Microsoft Teams meeting",
+      descriptionHtml: descriptionHtml || ""
     });
   } catch (err) {
     console.error("Teams meeting creation failed:", err);

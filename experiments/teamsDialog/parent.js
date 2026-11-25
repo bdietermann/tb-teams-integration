@@ -1,4 +1,4 @@
-/* global ChromeUtils */
+/* global ChromeUtils, Components */
 
 const { ExtensionCommon } = ChromeUtils.importESModule(
   "resource://gre/modules/ExtensionCommon.sys.mjs"
@@ -369,13 +369,34 @@ function registerWindowListener() {
   Services.wm.addListener(windowListener);
 }
 
-function insertJoinInfoInDialog(win, joinUrl, label) {
+// Sanitizes the Teams invitation HTML (drops scripts, forms, media, event
+// handlers, unsafe URLs and <style> elements). Returns null on failure.
+function sanitizeInvitationHtml(editorDoc, html) {
+  try {
+    const nsIParserUtils = Components.interfaces.nsIParserUtils;
+    const parserUtils = Components.classes["@mozilla.org/parserutils;1"].getService(nsIParserUtils);
+    const flags = nsIParserUtils.SanitizerAllowStyle |
+      nsIParserUtils.SanitizerDropForms |
+      nsIParserUtils.SanitizerDropMedia;
+    const fragment = parserUtils.parseFragment(html, flags, false, null, editorDoc.body);
+    fragment.querySelectorAll("style").forEach(node => node.remove());
+    return fragment;
+  } catch (err) {
+    log(`Sanitizing invitation HTML failed: ${err}`);
+    return null;
+  }
+}
+
+function insertJoinInfoInDialog(win, joinUrl, label, descriptionHtml) {
   const doc = getDialogDoc(win);
   const editor = doc.getElementById("item-description");
   if (editor?.contentDocument?.body) {
     const body = editor.contentDocument.body;
     const text = body.textContent || "";
-    if (!text.includes(joinUrl)) {
+    const invitation = descriptionHtml && sanitizeInvitationHtml(editor.contentDocument, descriptionHtml);
+    if (invitation) {
+      body.appendChild(invitation);
+    } else if (!text.includes(joinUrl)) {
       const p = editor.contentDocument.createElement("p");
       p.textContent = `${label || "Teams meeting"}: ${joinUrl}`;
       body.appendChild(p);
@@ -411,10 +432,10 @@ const TeamsDialogAPI = class extends ExtensionCommon.ExtensionAPI {
           debugEnabled = Boolean(enabled);
           log(`Debug logging ${debugEnabled ? "enabled" : "disabled"}.`);
         },
-        insertJoinInfo: ({ dialogId, joinUrl, label }) => {
+        insertJoinInfo: ({ dialogId, joinUrl, label, descriptionHtml }) => {
           const win = dialogWindows.get(dialogId);
           if (win) {
-            insertJoinInfoInDialog(win, joinUrl, label);
+            insertJoinInfoInDialog(win, joinUrl, label, descriptionHtml);
           }
         },
         showError: ({ dialogId, message }) => {
