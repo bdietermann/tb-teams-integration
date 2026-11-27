@@ -15,7 +15,9 @@ try {
   }
 }
 
-const dialogWindows = new Map();
+// dialogId -> { win, getDoc, isTab, disabled }. A target is either an event
+// dialog window or an event tab (its iframe) in the main window.
+const dialogTargets = new Map();
 let nextDialogId = 1;
 let eventFire = null;
 let windowListenerRegistered = false;
@@ -23,6 +25,9 @@ let teamsIconUrl = null;
 let windowListener = null;
 let debugEnabled = false;
 const OBSERVER_TIMEOUT_MS = 10000;
+const BUTTON_ID = "tb-teams-create-button";
+const TAB_TOOLBAR_ID = "event-tab-toolbar";
+const TAB_MONITOR_NAME = "tbTeamsIntegration";
 
 function log(message) {
   if (!debugEnabled) {
@@ -53,6 +58,14 @@ function isEventDialog(win) {
     }
     const href = doc.location?.href || "";
     return href.includes("calendar-event-dialog.xhtml");
+  } catch (err) {
+    return false;
+  }
+}
+
+function isMainWindow(win) {
+  try {
+    return win?.document?.documentElement?.getAttribute("windowtype") === "mail:3pane";
   } catch (err) {
     return false;
   }
@@ -157,8 +170,7 @@ function normalizeAllDayTimes(start, end) {
   return { start: normalizedStart, end: normalizedEnd };
 }
 
-function buildPayload(win) {
-  const doc = getDialogDoc(win);
+function buildPayload(doc) {
   const title = doc.getElementById("item-title")?.value || "";
   const location = doc.getElementById("item-location")?.value || "";
   const allDay = !!doc.getElementById("event-all-day")?.checked;
@@ -188,12 +200,63 @@ function buildPayload(win) {
   };
 }
 
-function ensureDialogId(win) {
-  if (!win.__teamsDialogId) {
-    win.__teamsDialogId = nextDialogId++;
-    dialogWindows.set(win.__teamsDialogId, win);
+// `owner` (dialog window or tab iframe) carries the id, so repeated calls
+// return the same target.
+function registerTarget(owner, target) {
+  if (!owner.__teamsDialogId) {
+    owner.__teamsDialogId = nextDialogId++;
+    dialogTargets.set(owner.__teamsDialogId, { disabled: false, ...target });
   }
-  return win.__teamsDialogId;
+  return owner.__teamsDialogId;
+}
+
+function ensureDialogId(win) {
+  return registerTarget(win, { win, getDoc: () => getDialogDoc(win), isTab: false });
+}
+
+function ensureTabTargetId(win, iframe) {
+  return registerTarget(iframe, { win, getDoc: () => iframe.contentDocument, isTab: true });
+}
+
+function fireButtonClick(dialogId) {
+  if (!eventFire) {
+    return;
+  }
+  const doc = dialogTargets.get(dialogId)?.getDoc();
+  if (!doc) {
+    log(`No document for dialogId=${dialogId}.`);
+    return;
+  }
+  eventFire.async({ dialogId, ...buildPayload(doc) });
+}
+
+function ensureButton(toolbar, onCommand) {
+  const doc = toolbar.ownerDocument;
+  let button = doc.getElementById(BUTTON_ID);
+  if (!button) {
+    const buttonFactory = doc.createXULElement ? doc.createXULElement.bind(doc) : doc.createElement.bind(doc);
+    button = buttonFactory("toolbarbutton");
+    button.setAttribute("id", BUTTON_ID);
+    // event-only: Thunderbird hides these buttons when editing tasks.
+    button.setAttribute("class", "toolbarbutton-1 event-only");
+    button.setAttribute("label", "Teams meeting");
+    button.setAttribute("tooltiptext", "Create Teams meeting");
+    if (teamsIconUrl) {
+      button.setAttribute("image", teamsIconUrl);
+    }
+    button.addEventListener("command", onCommand);
+    toolbar.appendChild(button);
+    log("Teams button inserted.");
+  }
+  return button;
+}
+
+function setButtonDisabled(button, disabled) {
+  if (disabled) {
+    button.setAttribute("disabled", "true");
+  } else {
+    button.removeAttribute("disabled");
+  }
 }
 
 function createTeamsButtonInDoc(doc, win, dialogId) {
@@ -202,45 +265,114 @@ function createTeamsButtonInDoc(doc, win, dialogId) {
     log("Toolbar not found in document.");
     return false;
   }
-
-  const buttonFactory = doc.createXULElement ? doc.createXULElement.bind(doc) : doc.createElement.bind(doc);
-  let button = doc.getElementById("tb-teams-create-button");
-  if (!button) {
-    button = buttonFactory("toolbarbutton");
-    button.setAttribute("id", "tb-teams-create-button");
-    button.setAttribute("class", "toolbarbutton-1");
-    button.setAttribute("label", "Teams meeting");
-    button.setAttribute("tooltiptext", "Create Teams meeting");
-    if (teamsIconUrl) {
-      button.setAttribute("image", teamsIconUrl);
-    }
-
-    button.addEventListener("command", () => {
-      if (!eventFire) {
-        return;
-      }
-      const payload = buildPayload(win);
-      eventFire.async({ dialogId, ...payload });
-    });
-
-    toolbar.appendChild(button);
-    log("Teams button inserted.");
-  }
-
-  if (win.__teamsButtonDisabled) {
-    button.setAttribute("disabled", "true");
-  } else {
-    button.removeAttribute("disabled");
-  }
+  const button = ensureButton(toolbar, () => fireButtonClick(dialogId));
+  setButtonDisabled(button, dialogTargets.get(dialogId)?.disabled);
   return true;
 }
 
-function updateButtonState(win, disabled) {
-  if (!win) {
+// --- Event tabs (calendar.item.editInTab) -------------------------------
+// The main window has a single event toolbar (#event-tab-toolbar) that
+// Thunderbird moves into whichever event/task tab is active, so the button is
+// injected once per main window and acts on the currently selected tab.
+
+function getCurrentEventTab(win) {
+  const tab = win.document.getElementById("tabmail")?.currentTabInfo;
+  return tab?.mode?.type === "calendarEvent" && tab.iframe ? tab : null;
+}
+
+function syncTabButtonState(win) {
+  const button = win.document.getElementById(BUTTON_ID);
+  if (!button) {
     return;
   }
-  win.__teamsButtonDisabled = Boolean(disabled);
-  createTeamsButton(win);
+  // The toolbar is shared with task tabs, where the event-only CSS doesn't
+  // apply, so hide the button explicitly unless an event tab is active.
+  const eventTab = getCurrentEventTab(win);
+  button.hidden = !eventTab;
+  const dialogId = eventTab?.iframe.__teamsDialogId;
+  setButtonDisabled(button, !!(dialogId && dialogTargets.get(dialogId)?.disabled));
+}
+
+function injectTabButton(win) {
+  const toolbar = win.document.getElementById(TAB_TOOLBAR_ID);
+  if (!toolbar) {
+    log("Event tab toolbar not found in main window.");
+    return;
+  }
+  ensureButton(toolbar, () => {
+    const tab = getCurrentEventTab(win);
+    if (!tab) {
+      log("Teams button clicked, but the current tab is not an event tab.");
+      return;
+    }
+    fireButtonClick(ensureTabTargetId(win, tab.iframe));
+  });
+  syncTabButtonState(win);
+}
+
+function attachToMainWindow(win) {
+  if (win.__teamsTabMonitor) {
+    return;
+  }
+  injectTabButton(win);
+  const tabmail = win.document.getElementById("tabmail");
+  if (!tabmail?.registerTabMonitor) {
+    log("tabmail not available; event tab integration limited.");
+    return;
+  }
+  const monitor = {
+    monitorName: TAB_MONITOR_NAME,
+    onTabTitleChanged() {},
+    onTabOpened() {},
+    onTabPersist() {
+      return null;
+    },
+    onTabRestored() {},
+    onTabSwitched(tab) {
+      const type = tab?.mode?.type;
+      if (type === "calendarEvent" || type === "calendarTask") {
+        injectTabButton(win);
+      }
+    },
+    onTabClosing(tab) {
+      const dialogId = tab?.iframe?.__teamsDialogId;
+      if (dialogId) {
+        dialogTargets.delete(dialogId);
+      }
+    }
+  };
+  tabmail.registerTabMonitor(monitor);
+  win.__teamsTabMonitor = monitor;
+  log("Main window attached for event tabs.");
+}
+
+function detachFromWindow(win) {
+  try {
+    clearObserver(win);
+    if (win.__teamsTabMonitor) {
+      win.document.getElementById("tabmail")?.unregisterTabMonitor(win.__teamsTabMonitor);
+      delete win.__teamsTabMonitor;
+    }
+    for (const doc of new Set([win.document, getDialogDoc(win)])) {
+      doc?.getElementById(BUTTON_ID)?.remove();
+    }
+    delete win.__teamsDialogId;
+  } catch (err) {
+    log(`Detaching from window failed: ${err}`);
+  }
+}
+
+function updateButtonState(dialogId, disabled) {
+  const target = dialogTargets.get(dialogId);
+  if (!target) {
+    return;
+  }
+  target.disabled = Boolean(disabled);
+  if (target.isTab) {
+    syncTabButtonState(target.win);
+  } else {
+    createTeamsButton(target.win);
+  }
 }
 
 function clearObserver(win) {
@@ -296,6 +428,10 @@ function createTeamsButton(win) {
 }
 
 function ensureDialog(win) {
+  if (isMainWindow(win)) {
+    attachToMainWindow(win);
+    return;
+  }
   if (!isEventDialog(win)) {
     return;
   }
@@ -328,6 +464,8 @@ function attachToExistingWindows() {
     if (isEventDialog(win)) {
       log("Existing event dialog found, attempting to inject Teams button.");
       createTeamsButton(win);
+    } else if (isMainWindow(win)) {
+      attachToMainWindow(win);
     }
   }
 }
@@ -358,8 +496,10 @@ function registerWindowListener() {
     },
     onCloseWindow(xulWindow) {
       const win = xulWindow.docShell.domWindow;
-      if (win?.__teamsDialogId) {
-        dialogWindows.delete(win.__teamsDialogId);
+      for (const [dialogId, target] of dialogTargets) {
+        if (target.win === win) {
+          dialogTargets.delete(dialogId);
+        }
       }
       clearObserver(win);
     },
@@ -387,8 +527,7 @@ function sanitizeInvitationHtml(editorDoc, html) {
   }
 }
 
-function insertJoinInfoInDialog(win, joinUrl, label, descriptionHtml) {
-  const doc = getDialogDoc(win);
+function insertJoinInfoInDialog(doc, joinUrl, label, descriptionHtml) {
   const editor = doc.getElementById("item-description");
   if (editor?.contentDocument?.body) {
     const body = editor.contentDocument.body;
@@ -433,22 +572,20 @@ const TeamsDialogAPI = class extends ExtensionCommon.ExtensionAPI {
           log(`Debug logging ${debugEnabled ? "enabled" : "disabled"}.`);
         },
         insertJoinInfo: ({ dialogId, joinUrl, label, descriptionHtml }) => {
-          const win = dialogWindows.get(dialogId);
-          if (win) {
-            insertJoinInfoInDialog(win, joinUrl, label, descriptionHtml);
+          const doc = dialogTargets.get(dialogId)?.getDoc();
+          if (doc) {
+            insertJoinInfoInDialog(doc, joinUrl, label, descriptionHtml);
           }
         },
         showError: ({ dialogId, message }) => {
-          const win = dialogWindows.get(dialogId);
-          showError(win, message);
+          showError(dialogTargets.get(dialogId)?.win, message);
         },
         setButtonState: ({ dialogId, disabled }) => {
-          const win = dialogWindows.get(dialogId);
-          updateButtonState(win, disabled);
+          updateButtonState(dialogId, disabled);
         },
         setAllButtonState: ({ disabled }) => {
-          for (const win of dialogWindows.values()) {
-            updateButtonState(win, disabled);
+          for (const dialogId of [...dialogTargets.keys()]) {
+            updateButtonState(dialogId, disabled);
           }
         },
         onTeamsButtonClick: new ExtensionCommon.EventManager({
@@ -465,13 +602,23 @@ const TeamsDialogAPI = class extends ExtensionCommon.ExtensionAPI {
     };
   }
 
-  onShutdown() {
+  onShutdown(isAppShutdown) {
     eventFire = null;
     if (windowListenerRegistered) {
       Services.wm.removeListener(windowListener);
       windowListener = null;
       windowListenerRegistered = false;
     }
+    if (isAppShutdown || !Services?.wm) {
+      return;
+    }
+    // Disable/update/uninstall: the main window stays open, so remove the
+    // injected buttons and tab monitors instead of leaving dead ones behind.
+    const enumerator = Services.wm.getEnumerator(null);
+    while (enumerator.hasMoreElements()) {
+      detachFromWindow(enumerator.getNext());
+    }
+    dialogTargets.clear();
   }
 };
 
