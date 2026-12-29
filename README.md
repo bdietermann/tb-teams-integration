@@ -89,7 +89,7 @@ Thunderbird checks the manifest's `browser_specific_settings.gecko.update_url` a
 2. Commit: `git commit -am "Release 0.3.2"`.
 3. Tag with the same version: `git tag v0.3.2`.
 4. Push branch and tag: `git push --follow-tags`.
-5. The GitHub workflow creates a draft release with the XPI and `updates.json`. Publish it to make it the latest release; installed add-ons then update within about a day.
+5. The GitHub workflow publishes a release with the XPI and `updates.json` and marks it as the latest release; installed add-ons then update within about a day.
 
 
 ## Security and Data Handling
