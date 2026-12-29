@@ -5,12 +5,12 @@
   "description": "Add a Create Teams Meeting button to Thunderbird calendar events.",
   "author": "Lorenz Pressler",
   "homepage_url": "https://github.com/rezeptpflichtig/tb-teams-integration",
-  "applications": {
+  "browser_specific_settings": {
     "gecko": {
       "id": "tb-teams-integration@pressler.pro",
       "strict_min_version": "140.0",
-      "strict_max_version": "180.*"
-
+      "strict_max_version": "180.*",
+      "update_url": "https://github.com/bdietermann/tb-teams-integration/releases/latest/download/updates.json"
     }
   },
   "background": {

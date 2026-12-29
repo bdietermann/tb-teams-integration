@@ -28,11 +28,14 @@
   "_name": "Add-on name shown in Thunderbird's add-on manager.",
   "name": "(Contoso) TB Teams Integration",
 
-  "_versionSuffix": "Number added as 4th version part: 1 turns 0.3.1 into 0.3.1.1.",
+  "_versionSuffix": "Number added as 4th version part: 1 turns 0.3.1 into 0.3.1.1. --version-suffix overrides it for one build.",
   "versionSuffix": "1",
 
   "_strictMaxVersion": "Newest Thunderbird version the add-on may be installed on.",
   "strictMaxVersion": "180.*",
+
+  "_updateUrl": "https address of updates.json for automatic updates; upload the XPI next to it. Keep it the same in every version. --update-url overrides it for one build.",
+  "updateUrl": "https://intranet.contoso.example/thunderbird/tb-teams/updates.json",
 
   "_xpiName": "File name of the built add-on, without .xpi.",
   "xpiName": "tb-teams-integration-contoso"

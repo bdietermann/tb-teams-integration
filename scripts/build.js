@@ -4,11 +4,16 @@
 // the sources are copied to dist/stage, shared/org-config.js and manifest.json
 // are rewritten there, and the staged copy is zipped. Sources are never modified.
 //
-// Usage: node scripts/build.js [--config <file> | --no-config]
+// If the manifest has an update_url, dist/updates.json is written too. It points to
+// the XPI in the same folder as updates.json, so upload both files side by side.
+//
+// Usage: node scripts/build.js [--config <file> | --no-config] [--version-suffix <n>] [--update-url <url>]
+//   --version-suffix replaces versionSuffix, --update-url replaces updateUrl from the config.
 
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -35,7 +40,7 @@ const RUNTIME_KEYS = [
   "meetingMode"
 ];
 // Keys used only at build time.
-const BUILD_KEYS = ["addonId", "name", "versionSuffix", "strictMaxVersion", "xpiName"];
+const BUILD_KEYS = ["addonId", "name", "versionSuffix", "strictMaxVersion", "updateUrl", "xpiName"];
 
 const GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -102,6 +107,17 @@ function validateConfig(raw) {
   if (config.addonId && !/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$/.test(config.addonId)) {
     errors.push(`"addonId" must look like "name@example.com".`);
   }
+  if (config.updateUrl) {
+    let url = null;
+    try {
+      url = new URL(config.updateUrl);
+    } catch (err) {
+      // reported below
+    }
+    if (!url || url.protocol !== "https:") {
+      errors.push(`"updateUrl" must be an https:// URL.`);
+    }
+  }
   if (config.versionSuffix && !/^\d+$/.test(config.versionSuffix)) {
     errors.push(`"versionSuffix" must be a number, e.g. "1".`);
   }
@@ -127,9 +143,13 @@ function renderOrgConfigJs(config) {
   ].join("\n");
 }
 
+function geckoSettings(manifest) {
+  return manifest.browser_specific_settings.gecko;
+}
+
 function patchManifest(manifest, config) {
   const result = JSON.parse(JSON.stringify(manifest));
-  const gecko = result.applications.gecko;
+  const gecko = geckoSettings(result);
   if (config.addonId) {
     gecko.id = config.addonId;
   }
@@ -139,6 +159,9 @@ function patchManifest(manifest, config) {
   if (config.strictMaxVersion) {
     gecko.strict_max_version = config.strictMaxVersion;
   }
+  if (config.updateUrl) {
+    gecko.update_url = config.updateUrl;
+  }
   if (config.versionSuffix) {
     const parts = String(result.version).split(".");
     if (parts.length >= 4) {
@@ -147,6 +170,22 @@ function patchManifest(manifest, config) {
     result.version = `${result.version}.${config.versionSuffix}`;
   }
   return result;
+}
+
+// Thunderbird's update manifest: https://extensionworkshop.com/documentation/manage/updating-your-extension/
+function renderUpdatesJson(manifest, xpiFileName, xpiBytes) {
+  const gecko = geckoSettings(manifest);
+  const applications = { gecko: { strict_min_version: gecko.strict_min_version } };
+  if (gecko.strict_max_version) {
+    applications.gecko.strict_max_version = gecko.strict_max_version;
+  }
+  const update = {
+    version: manifest.version,
+    update_link: new URL(xpiFileName, gecko.update_url).href,
+    update_hash: `sha256:${crypto.createHash("sha256").update(xpiBytes).digest("hex")}`,
+    applications
+  };
+  return `${JSON.stringify({ addons: { [gecko.id]: { updates: [update] } } }, null, 2)}\n`;
 }
 
 function readConfigFile(file) {
@@ -161,6 +200,31 @@ function readConfigFile(file) {
     throw new Error(`Invalid org config ${file}:\n  - ${errors.join("\n  - ")}`);
   }
   return config;
+}
+
+function resolveVersionSuffix(args) {
+  const index = args.indexOf("--version-suffix");
+  if (index === -1) {
+    return null;
+  }
+  const value = args[index + 1];
+  if (!value || !/^\d+$/.test(value)) {
+    throw new Error("--version-suffix needs a number.");
+  }
+  return value;
+}
+
+function resolveUpdateUrl(args) {
+  const index = args.indexOf("--update-url");
+  if (index === -1) {
+    return null;
+  }
+  const value = args[index + 1];
+  const { errors } = validateConfig({ updateUrl: value || "" });
+  if (errors.length) {
+    throw new Error(`--update-url: ${errors.join(" ")}`);
+  }
+  return value;
 }
 
 function resolveConfigPath(args, env) {
@@ -181,8 +245,9 @@ function resolveConfigPath(args, env) {
   return fs.existsSync(DEFAULT_CONFIG_FILE) ? DEFAULT_CONFIG_FILE : null;
 }
 
-function build({ configPath = null, outDir = path.join(ROOT, "dist") } = {}) {
+function build({ configPath = null, outDir = path.join(ROOT, "dist"), versionSuffix = null, updateUrl = null } = {}) {
   const config = configPath ? readConfigFile(configPath) : null;
+  const overrides = Object.assign({}, config, versionSuffix ? { versionSuffix } : {}, updateUrl ? { updateUrl } : {});
   const stageDir = path.join(outDir, "stage");
 
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -193,26 +258,41 @@ function build({ configPath = null, outDir = path.join(ROOT, "dist") } = {}) {
 
   if (config) {
     fs.writeFileSync(path.join(stageDir, "shared", "org-config.js"), renderOrgConfigJs(config));
-    const manifestPath = path.join(stageDir, "manifest.json");
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    fs.writeFileSync(manifestPath, `${JSON.stringify(patchManifest(manifest, config), null, 2)}\n`);
+  }
+  const manifestPath = path.join(stageDir, "manifest.json");
+  let manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  if (Object.keys(overrides).length) {
+    manifest = patchManifest(manifest, overrides);
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   }
 
-  const xpiPath = path.join(outDir, `${(config && config.xpiName) || DEFAULT_XPI_NAME}.xpi`);
+  const xpiFileName = `${(config && config.xpiName) || DEFAULT_XPI_NAME}.xpi`;
+  const xpiPath = path.join(outDir, xpiFileName);
   execFileSync("zip", ["-r", "-q", xpiPath, ...PACKAGED], { cwd: stageDir, stdio: "inherit" });
-  return { xpiPath, stageDir, config };
+
+  let updatesPath = null;
+  if (geckoSettings(manifest).update_url) {
+    updatesPath = path.join(outDir, "updates.json");
+    fs.writeFileSync(updatesPath, renderUpdatesJson(manifest, xpiFileName, fs.readFileSync(xpiPath)));
+  }
+  return { xpiPath, updatesPath, stageDir, config, manifest };
 }
 
 function main() {
   const args = process.argv.slice(2);
   const configPath = resolveConfigPath(args, process.env);
-  const { xpiPath, config } = build({ configPath });
+  const versionSuffix = resolveVersionSuffix(args);
+  const updateUrl = resolveUpdateUrl(args);
+  const { xpiPath, updatesPath, config, manifest } = build({ configPath, versionSuffix, updateUrl });
   if (config) {
     console.log(`Org config: ${path.relative(process.cwd(), configPath) || configPath}`);
   } else {
     console.log("Org config: none (generic build)");
   }
-  console.log(`Built: ${xpiPath}`);
+  console.log(`Built: ${xpiPath} (version ${manifest.version})`);
+  if (updatesPath) {
+    console.log(`Update manifest: ${updatesPath} -> ${geckoSettings(manifest).update_url}`);
+  }
 }
 
 if (require.main === module) {
@@ -230,7 +310,10 @@ module.exports = {
   validateConfig,
   renderOrgConfigJs,
   patchManifest,
+  renderUpdatesJson,
   readConfigFile,
+  resolveVersionSuffix,
+  resolveUpdateUrl,
   resolveConfigPath,
   build
 };

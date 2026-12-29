@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
+const os = require("os");
 
 function loadGlobals(...files) {
   const context = vm.createContext({ console, URL });
@@ -81,7 +82,6 @@ console.log("UI defaults test passed.");
 
 // --- Org config build ---------------------------------------------------
 
-const os = require("os");
 const buildLib = require("./build.js");
 
 function loadWithOrgConfig(config) {
@@ -108,10 +108,24 @@ assert.strictEqual(orgGet("typeof ORG_CONFIG.addonId"), "undefined", "build-only
 
 const baseManifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 const patched = buildLib.patchManifest(baseManifest, exampleConfig);
-assert.strictEqual(patched.applications.gecko.id, exampleConfig.addonId);
+assert.strictEqual(patched.browser_specific_settings.gecko.id, exampleConfig.addonId);
 assert.strictEqual(patched.name, exampleConfig.name);
 assert.strictEqual(patched.version, `${baseManifest.version}.1`);
-assert.strictEqual(baseManifest.applications.gecko.id, "tb-teams-integration@pressler.pro", "source manifest must stay generic");
+assert.strictEqual(patched.browser_specific_settings.gecko.update_url, exampleConfig.updateUrl);
+assert.ok(baseManifest.browser_specific_settings.gecko.update_url.startsWith("https://github.com/"), "generic build updates from GitHub releases");
+assert.strictEqual(buildLib.resolveVersionSuffix(["--version-suffix", "57"]), "57");
+assert.throws(() => buildLib.resolveVersionSuffix(["--version-suffix", "x"]));
+assert.strictEqual(buildLib.resolveUpdateUrl(["--update-url", "https://pages.example/p/s3cr3t/updates.json"]), "https://pages.example/p/s3cr3t/updates.json");
+assert.throws(() => buildLib.resolveUpdateUrl(["--update-url", "http://pages.example/updates.json"]));
+const urlOut = fs.mkdtempSync(path.join(os.tmpdir(), "tb-teams-build-"));
+try {
+  const urlBuild = buildLib.build({ outDir: urlOut, updateUrl: "https://pages.example/p/s3cr3t/updates.json" });
+  assert.strictEqual(urlBuild.manifest.browser_specific_settings.gecko.update_url, "https://pages.example/p/s3cr3t/updates.json", "--update-url overrides the manifest");
+} finally {
+  fs.rmSync(urlOut, { recursive: true, force: true });
+}
+assert.strictEqual(buildLib.validateConfig({ updateUrl: "http://insecure.example/updates.json" }).errors.length, 1);
+assert.strictEqual(baseManifest.browser_specific_settings.gecko.id, "tb-teams-integration@pressler.pro", "source manifest must stay generic");
 assert.ok(baseManifest.background.scripts.indexOf("shared/org-config.js") < baseManifest.background.scripts.indexOf("shared/constants.js"));
 
 const invalid = buildLib.validateConfig({
@@ -130,7 +144,14 @@ assert.strictEqual(buildLib.resolveConfigPath([], { TB_TEAMS_CONFIG: "b.json" })
 
 const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "tb-teams-build-"));
 try {
-  const result = buildLib.build({ configPath: path.join(root, "org-config.template.json"), outDir: tmpOut });
+  const result = buildLib.build({ configPath: path.join(root, "org-config.template.json"), outDir: tmpOut, versionSuffix: "57" });
+  assert.strictEqual(result.manifest.version, `${baseManifest.version}.57`, "--version-suffix overrides the config");
+  const updates = JSON.parse(fs.readFileSync(result.updatesPath, "utf8"));
+  const entry = updates.addons[exampleConfig.addonId].updates[0];
+  assert.strictEqual(entry.version, `${baseManifest.version}.57`);
+  assert.strictEqual(entry.update_link, "https://intranet.contoso.example/thunderbird/tb-teams/tb-teams-integration-contoso.xpi");
+  const xpiHash = require("crypto").createHash("sha256").update(fs.readFileSync(result.xpiPath)).digest("hex");
+  assert.strictEqual(entry.update_hash, `sha256:${xpiHash}`);
   assert.ok(fs.existsSync(result.xpiPath));
   assert.strictEqual(path.basename(result.xpiPath), "tb-teams-integration-contoso.xpi");
   const staged = fs.readFileSync(path.join(result.stageDir, "shared", "org-config.js"), "utf8");

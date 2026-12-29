@@ -69,9 +69,27 @@ All keys are optional:
 | `name` | Overrides the add-on name. |
 | `versionSuffix` | Appended as a 4th version part (`0.3.1` + `2` = `0.3.1.2`). |
 | `strictMaxVersion` | Overrides `strict_max_version`. |
+| `updateUrl` | Overrides `update_url` (https), the address of `updates.json` for automatic updates. |
 | `xpiName` | Output file name (without `.xpi`). |
 
 The build copies the sources to `dist/stage`, writes the runtime values to `shared/org-config.js` and patches `manifest.json` there, then zips the staged copy. Keys starting with `_` are treated as comments; unknown keys fail the build. `node scripts/test.js --config org-config.json` checks a config file.
+
+### Automatic updates
+
+Thunderbird checks the manifest's `browser_specific_settings.gecko.update_url` about once a day and installs a newer version from there (over HTTPS; no ATN signing needed). The build writes `dist/updates.json` next to the XPI: it names the built version, links to the XPI **in the same folder** as `updates.json` and includes its SHA-256 hash. Upload both files side by side.
+
+- The generic build points to the latest GitHub release, which contains both files.
+- `updateUrl` in the org config, or `--update-url <url>` on the command line, replaces the address.
+- Thunderbird only installs a higher version. `--version-suffix <n>` replaces `versionSuffix` for one build.
+- The add-on ID and the update URL must stay the same in every version. Installations without an update URL have to be updated by hand once.
+
+### Release checklist
+
+1. Bump `version` in `manifest.json` (e.g. `0.3.1` → `0.3.2`).
+2. Commit: `git commit -am "Release 0.3.2"`.
+3. Tag with the same version: `git tag v0.3.2`.
+4. Push branch and tag: `git push --follow-tags`.
+5. The GitHub workflow creates a draft release with the XPI and `updates.json`. Publish it to make it the latest release; installed add-ons then update within about a day.
 
 
 ## Security and Data Handling
