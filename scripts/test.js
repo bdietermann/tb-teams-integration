@@ -13,14 +13,19 @@ function loadGlobals(...files) {
 }
 
 const root = path.resolve(__dirname, "..");
+const orgConfigPath = path.join(root, "shared", "org-config.js");
 const constantsPath = path.join(root, "shared", "constants.js");
 const validationPath = path.join(root, "shared", "validation.js");
 const optionsPath = path.join(root, "options", "options.js");
 
-const ctx = loadGlobals(constantsPath, validationPath);
+const ctx = loadGlobals(orgConfigPath, constantsPath, validationPath);
 const get = expression => vm.runInContext(expression, ctx);
 
+assert.strictEqual(get("ORG_CONFIG"), null);
 assert.strictEqual(get("DEFAULT_APPLICATION_ID"), "REPLACE_WITH_APPLICATION_ID");
+assert.strictEqual(get("DEFAULT_TENANT"), "organizations");
+assert.strictEqual(get("DEFAULT_MEETING_MODE"), "direct");
+assert.strictEqual(get("ORG_NAME"), "");
 assert.strictEqual(get("isPlaceholder")("REPLACE_WITH_APPLICATION_ID"), true);
 assert.strictEqual(get("isPlaceholder")("not-a-placeholder"), false);
 
@@ -73,3 +78,85 @@ assert.ok(
 );
 
 console.log("UI defaults test passed.");
+
+// --- Org config build ---------------------------------------------------
+
+const os = require("os");
+const buildLib = require("./build.js");
+
+function loadWithOrgConfig(config) {
+  const context = vm.createContext({ console, URL });
+  vm.runInContext(buildLib.renderOrgConfigJs(config), context);
+  vm.runInContext(fs.readFileSync(constantsPath, "utf8"), context);
+  return expression => vm.runInContext(expression, context);
+}
+
+const templateRaw = JSON.parse(fs.readFileSync(path.join(root, "org-config.template.json"), "utf8"));
+for (const key of [...buildLib.RUNTIME_KEYS, ...buildLib.BUILD_KEYS]) {
+  assert.ok(templateRaw[key], `org-config.template.json needs an example value for "${key}"`);
+  assert.ok(templateRaw[`_${key}`], `org-config.template.json needs an explanation "_${key}"`);
+}
+
+const exampleConfig = buildLib.readConfigFile(path.join(root, "org-config.template.json"));
+const orgGet = loadWithOrgConfig(exampleConfig);
+assert.strictEqual(orgGet("DEFAULT_APPLICATION_ID"), exampleConfig.applicationId);
+assert.strictEqual(orgGet("DEFAULT_TENANT"), exampleConfig.tenant);
+assert.strictEqual(orgGet("DEFAULT_MEETING_MODE"), "calendar");
+assert.strictEqual(orgGet("ORG_NAME"), "Contoso");
+assert.strictEqual(orgGet("isPlaceholder")(orgGet("DEFAULT_APPLICATION_ID")), false);
+assert.strictEqual(orgGet("typeof ORG_CONFIG.addonId"), "undefined", "build-only keys must not reach runtime");
+
+const baseManifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+const patched = buildLib.patchManifest(baseManifest, exampleConfig);
+assert.strictEqual(patched.applications.gecko.id, exampleConfig.addonId);
+assert.strictEqual(patched.name, exampleConfig.name);
+assert.strictEqual(patched.version, `${baseManifest.version}.1`);
+assert.strictEqual(baseManifest.applications.gecko.id, "tb-teams-integration@pressler.pro", "source manifest must stay generic");
+assert.ok(baseManifest.background.scripts.indexOf("shared/org-config.js") < baseManifest.background.scripts.indexOf("shared/constants.js"));
+
+const invalid = buildLib.validateConfig({
+  applicationId: "nope",
+  tenant: "not a tenant",
+  meetingMode: "zoom",
+  colour: "blue",
+  _comment: "ignored"
+});
+assert.strictEqual(invalid.errors.length, 4);
+assert.strictEqual(buildLib.validateConfig({ tenant: "organisation" }).config.tenant, "organizations");
+
+assert.strictEqual(buildLib.resolveConfigPath(["--no-config"], { TB_TEAMS_CONFIG: "x.json" }), null);
+assert.strictEqual(buildLib.resolveConfigPath(["--config", "a.json"], {}), path.resolve("a.json"));
+assert.strictEqual(buildLib.resolveConfigPath([], { TB_TEAMS_CONFIG: "b.json" }), path.resolve("b.json"));
+
+const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "tb-teams-build-"));
+try {
+  const result = buildLib.build({ configPath: path.join(root, "org-config.template.json"), outDir: tmpOut });
+  assert.ok(fs.existsSync(result.xpiPath));
+  assert.strictEqual(path.basename(result.xpiPath), "tb-teams-integration-contoso.xpi");
+  const staged = fs.readFileSync(path.join(result.stageDir, "shared", "org-config.js"), "utf8");
+  assert.ok(staged.includes(exampleConfig.applicationId));
+  assert.strictEqual(fs.readFileSync(orgConfigPath, "utf8").includes("const ORG_CONFIG = null;"), true, "source org-config.js must stay untouched");
+} finally {
+  fs.rmSync(tmpOut, { recursive: true, force: true });
+}
+
+console.log("Org config build test passed.");
+
+// node scripts/test.js --config <file>: validate a real org config and check its values reach runtime.
+const configArg = process.argv.indexOf("--config");
+if (configArg !== -1) {
+  const configFile = path.resolve(process.argv[configArg + 1] || "");
+  const realConfig = buildLib.readConfigFile(configFile);
+  const realGet = loadWithOrgConfig(realConfig);
+  for (const [key, constant] of [
+    ["applicationId", "DEFAULT_APPLICATION_ID"],
+    ["tenant", "DEFAULT_TENANT"],
+    ["meetingMode", "DEFAULT_MEETING_MODE"],
+    ["accountMode", "DEFAULT_ACCOUNT_MODE"]
+  ]) {
+    if (realConfig[key]) {
+      assert.strictEqual(realGet(constant), realConfig[key], `${key} should become ${constant}`);
+    }
+  }
+  console.log(`Org config ${path.relative(root, configFile)} is valid.`);
+}

@@ -1,0 +1,39 @@
+{
+  "_comment": "Copy to org-config.json and replace the values with yours. Every key is optional: delete what you don't need. Keys starting with _ are explanations and are ignored by the build.",
+
+  "_orgName": "Organization name. Shown as the title of a notice card at the top of the options page.",
+  "orgName": "Contoso",
+
+  "_optionsNotice": "Text of that notice card. Without it, a default text naming orgName is shown.",
+  "optionsNotice": "This build is preconfigured for Contoso. Click Test connection and sign in with your Contoso Microsoft account.",
+
+  "_applicationId": "Application (client) ID of your Entra app registration (a GUID). Users then don't have to enter one.",
+  "applicationId": "00000000-0000-0000-0000-000000000000",
+
+  "_tenant": "Default tenant: tenant GUID, a domain like contoso.onmicrosoft.com, or organizations, common or consumers.",
+  "tenant": "contoso.onmicrosoft.com",
+
+  "_authorityHost": "Default Microsoft login endpoint (https, no path).",
+  "authorityHost": "https://login.microsoftonline.com",
+
+  "_accountMode": "Default account type: work or personal.",
+  "accountMode": "work",
+
+  "_meetingMode": "Default meeting mode: direct (Teams meeting only, work accounts) or calendar (event in the Exchange calendar).",
+  "meetingMode": "calendar",
+
+  "_addonId": "Add-on ID. The OAuth redirect URI registered in Entra is derived from it, so never change it once users have installed the add-on.",
+  "addonId": "tb-teams-integration@contoso.example",
+
+  "_name": "Add-on name shown in Thunderbird's add-on manager.",
+  "name": "(Contoso) TB Teams Integration",
+
+  "_versionSuffix": "Number added as 4th version part: 1 turns 0.3.1 into 0.3.1.1.",
+  "versionSuffix": "1",
+
+  "_strictMaxVersion": "Newest Thunderbird version the add-on may be installed on.",
+  "strictMaxVersion": "180.*",
+
+  "_xpiName": "File name of the built add-on, without .xpi.",
+  "xpiName": "tb-teams-integration-contoso"
+}

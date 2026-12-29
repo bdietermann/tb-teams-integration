@@ -14,7 +14,7 @@
     }
   },
   "background": {
-    "scripts": ["shared/constants.js", "shared/validation.js", "background.js"]
+    "scripts": ["shared/org-config.js", "shared/constants.js", "shared/validation.js", "background.js"]
   },
   "permissions": [
     "identity",

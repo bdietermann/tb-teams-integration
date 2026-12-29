@@ -1,4 +1,4 @@
-/* global browser, DEFAULT_APPLICATION_ID, DEFAULT_TENANT, DEFAULT_AUTHORITY_HOST, DEFAULT_SCOPES, DEFAULT_ACCOUNT_MODE, DEFAULT_MEETING_MODE, isPlaceholder, validateSettings, resolveDefaultApplicationId */
+/* global browser, DEFAULT_APPLICATION_ID, DEFAULT_TENANT, DEFAULT_AUTHORITY_HOST, DEFAULT_SCOPES, DEFAULT_ACCOUNT_MODE, DEFAULT_MEETING_MODE, isPlaceholder, validateSettings, resolveDefaultApplicationId, ORG_NAME, ORG_OPTIONS_NOTICE */
 
 const form = document.getElementById("settings-form");
 const statusEl = document.getElementById("status");
@@ -83,6 +83,16 @@ function getScopesForMode(meetingMode) {
     return "Calendars.ReadWrite offline_access openid profile";
   }
   return "OnlineMeetings.ReadWrite offline_access openid profile";
+}
+
+function showOrgNotice() {
+  if (!ORG_NAME && !ORG_OPTIONS_NOTICE) {
+    return;
+  }
+  document.getElementById("orgNoticeTitle").textContent = ORG_NAME || "Preconfigured build";
+  document.getElementById("orgNoticeText").textContent = ORG_OPTIONS_NOTICE
+    || `This build is preconfigured for ${ORG_NAME}. Click Test connection and sign in with your Microsoft account.`;
+  document.getElementById("orgNotice").classList.remove("hidden");
 }
 
 async function loadSettings() {
@@ -417,6 +427,8 @@ logoutButton.addEventListener("click", async () => {
     refreshStatus();
   }
 });
+
+showOrgNotice();
 
 loadSettings().then(() => {
   updateLocalStatus();

@@ -47,7 +47,31 @@ This addon requires an app registration in Microsoft Entra to get the needed App
 
 ## Enterprise Deployment
 
-You can preconfigure default values by editing `shared/constants.js` before packaging the add-on. If you replace `DEFAULT_APPLICATION_ID`, `DEFAULT_TENANT`, or `DEFAULT_AUTHORITY_HOST` with your organization defaults, the options page will be pre-filled and the add-on will only prompt users when the Application ID is still the placeholder value. Rebuild the XPI after making these changes.
+You can build a preconfigured add-on for your organization without changing any source file. Put your values in an `org-config.json` file (it is git-ignored). Start from `org-config.template.json`: it has an example value and an explanation for every key and build:
+
+```sh
+./scripts/build-xpi.sh                       # uses ./org-config.json if it exists
+./scripts/build-xpi.sh --config my-org.json  # or an explicit file (also: $TB_TEAMS_CONFIG)
+./scripts/build-xpi.sh --no-config           # generic build
+```
+
+All keys are optional:
+
+| Key | Effect |
+| --- | --- |
+| `applicationId` | Default Entra Application (client) ID. Users are then not asked to enter one. |
+| `tenant` | Default tenant (GUID, domain, `organizations`, `common`, `consumers`). |
+| `authorityHost` | Default authority host. |
+| `accountMode` | `work` or `personal`. |
+| `meetingMode` | `direct` or `calendar`. |
+| `orgName`, `optionsNotice` | Shows a notice card at the top of the options page. |
+| `addonId` | Overrides the add-on ID in `manifest.json`. The OAuth redirect URI is derived from it, so keep it stable once registered in Entra. |
+| `name` | Overrides the add-on name. |
+| `versionSuffix` | Appended as a 4th version part (`0.3.1` + `2` = `0.3.1.2`). |
+| `strictMaxVersion` | Overrides `strict_max_version`. |
+| `xpiName` | Output file name (without `.xpi`). |
+
+The build copies the sources to `dist/stage`, writes the runtime values to `shared/org-config.js` and patches `manifest.json` there, then zips the staged copy. Keys starting with `_` are treated as comments; unknown keys fail the build. `node scripts/test.js --config org-config.json` checks a config file.
 
 
 ## Security and Data Handling
@@ -76,13 +100,14 @@ Key files:
 - `options/options.html`
 - `options/options.js`
 - `options/options.css`
+- `shared/org-config.js` (organization defaults, `null` in the generic build)
 - `shared/constants.js`
 - `shared/validation.js`
-- `scripts/build-xpi.sh`
+- `scripts/build-xpi.sh` / `scripts/build.js`
 - `scripts/test.js`
 
 Build:
-- `scripts/build-xpi.sh` (outputs `dist/tb-teams-integration.xpi`)
+- `scripts/build-xpi.sh` (outputs `dist/tb-teams-integration.xpi`, or `dist/<xpiName>.xpi` with an org config)
 
 Tests:
 - `node scripts/test.js`
